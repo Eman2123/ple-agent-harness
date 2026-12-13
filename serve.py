@@ -146,6 +146,15 @@ container, so they are real files of that format.
 When the work is done, answer without calling a tool: a short summary of what you delivered (the path of each file) \
 and the key results. That answer is graded together with your files."""
 
+# c01 deliverable gate: before the final answer is accepted, a stdlib-only
+# validator (c01_validate.py) checks the files the agent created or changed
+# (JSON, STEP/IFC, zip and office files, Python, XML). Problems go back to the
+# model. C01_GATE=0 turns it off (the c00 baseline).
+C01_GATE = os.environ.get("C01_GATE", "1") == "1"
+C01_GATE_MAX = int(os.environ.get("C01_GATE_MAX", "3"))
+C01_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c01_validate.py")
+C01_MARKER = "/tmp/.c01_marker"
+
 MCP_DIRECT = """
 
 The task also offers its own tools (the functions named <server>__<tool>)."""
@@ -819,6 +828,7 @@ class Agent:
     # whether calls go to the Responses API rather than Chat Completions
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.finish_margin = FINISH_MARGIN_SEC
+    self.gate_tries = 0
 
   async def run(self) -> str:
     """Runs the agent tool-calling loop until the task is complete.
@@ -846,6 +856,7 @@ class Agent:
         },
         {"role": "user", "content": self.session.instruction},
     ]
+    await self.mark_start()
     # head: the text of an answer cut off at the output limit
     nudges, head = 0, ""
     while True:
@@ -885,6 +896,9 @@ class Agent:
           })
           continue
         if visible(reply.text) or nudges >= 2:
+          if await self.gate():
+            nudges, head = 0, ""
+            continue
           return text or self.session.final_message
         nudges += 1  # only consecutive empty turns end the run
         self.messages.append({
@@ -915,6 +929,59 @@ class Agent:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
       if self.prompt_tokens > self.compact_at():
         await self.compact()
+
+  async def mark_start(self) -> None:
+    """Marks the start time so the gate checks only files the agent writes."""
+    if not C01_GATE:
+      return
+    try:
+      await self.session.exec(f"touch {C01_MARKER}")
+    except Exception as exc:  # the gate is optional; it never stops the task
+      await self.session.log(f"c01 marker failed: {exc}")
+
+  async def gate(self) -> bool:
+    """Checks the agent's files before its final answer is accepted.
+
+    Returns:
+      True if problems were found and a message about them was added, so the
+      loop should continue; False if the answer can be accepted.
+    """
+    if not C01_GATE or self.gate_tries >= C01_GATE_MAX:
+      return False
+    left = self.session.time_left()
+    if left is not None and left < 300:
+      return False
+    try:
+      import shlex
+
+      with open(C01_SCRIPT, encoding="utf-8") as f:
+        script = f.read()
+      await self.session.write_file("/tmp/c01_validate.py", script)
+      res = await self.session.exec(
+          "python3 /tmp/c01_validate.py "
+          f"{shlex.quote(self.session.workdir)} {C01_MARKER}",
+          timeout_sec=90,
+      )
+    except Exception as exc:
+      await self.session.log(f"c01 gate skipped: {exc}")
+      return False
+    out = (res.get("output") or "").strip()
+    await self.session.log(f"c01 gate exit {res.get('exit_code')}: {out[:300]}")
+    if res.get("exit_code") != 1:
+      return False
+    self.gate_tries += 1
+    self.messages.append({
+        "role": "user",
+        "content": (
+            "An automatic check of the files you created or changed found"
+            " problems:\n" + out[:3000] + "\n\nFix every problem that affects"
+            " a deliverable: open the file, correct the exact spot, then check"
+            " it yourself (for example by parsing it with python3) before you"
+            " answer again. Ignore scratch files that you do not deliver. Do"
+            " not say that a file is valid unless a check you ran passed."
+        ),
+    })
+    return True
 
   async def finish(self, why: str) -> str:
     """Prompts the model for a final summary without tools when time is up.
