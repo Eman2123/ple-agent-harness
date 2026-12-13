@@ -96,6 +96,15 @@ class Session:
         else []
     )
     budget = self.limits.get("agent_timeout_sec")
+    # c06: optional per-task time cap in minutes (env PLE_TASK_CAP_MIN).
+    # Unset or 0 = off, so the task's own limit applies (baseline).
+    cap_min = float(os.environ.get("PLE_TASK_CAP_MIN", "0") or 0)
+    if (
+        cap_min > 0
+        and isinstance(budget, (int, float))
+        and budget > cap_min * 60
+    ):
+      budget = cap_min * 60
     self.deadline = (
         time.monotonic() + budget
         if isinstance(budget, (int, float)) and budget > 0
