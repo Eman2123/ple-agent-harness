@@ -48,6 +48,12 @@ MAX_EFFORT_MODELS = ("claude", "glm", "gpt-6", "deepseek-v4")
 EFFORT = os.environ.get("REASONING_EFFORT") or (
     "max" if any(m in MODEL.lower() for m in MAX_EFFORT_MODELS) else "high"
 )
+# c03 empty-turn recovery: a turn with no text and no tool call that hit the
+# output limit (all tokens went to hidden reasoning) gets a different nudge and
+# a lower reasoning effort. C03_EMPTY_MAX is how many such turns in a row are
+# tolerated before the run ends; 2 is the baseline behaviour.
+C03_EMPTY_MAX = int(os.environ.get("C03_EMPTY_MAX", "2"))
+
 # OpenAI's GPT-6 models only support function tools combined with
 # reasoning_effort on the Responses API. Other models also switch to
 # /v1/responses if /v1/chat/completions returns a 400 directing them there.
@@ -906,7 +912,7 @@ class Agent:
               ),
           })
           continue
-        if visible(reply.text) or nudges >= 2:
+        if visible(reply.text) or nudges >= C03_EMPTY_MAX:
           if await self.gate():
             nudges, head = 0, ""
             continue
@@ -915,13 +921,27 @@ class Agent:
             continue
           return text or self.session.final_message
         nudges += 1  # only consecutive empty turns end the run
-        self.messages.append({
-            "role": "user",
-            "content": (
-                "Continue the task; when it is done, answer with "
-                "your summary of the deliverables."
-            ),
-        })
+        note = (
+            "Continue the task; when it is done, answer with "
+            "your summary of the deliverables."
+        )
+        if C03_EMPTY_MAX > 2 and reply.finish == "length":
+          note = (
+              "Your last reply used the whole output limit on hidden reasoning"
+              " and produced nothing. Think much less. Do the next concrete"
+              " step now: write the deliverable with write_file (in parts if"
+              " it is long), then check it."
+          )
+          effort = getattr(self, "effort", None)
+          cur = effort.get("reasoning_effort") if isinstance(effort, dict) else None
+          order = ["high", "medium", "low"]
+          if cur in order[:-1]:
+            self.effort = {"reasoning_effort": order[order.index(cur) + 1]}
+            await self.session.log(
+                "c03: empty turn at the output limit, reasoning effort -> "
+                + self.effort["reasoning_effort"]
+            )
+        self.messages.append({"role": "user", "content": note})
         continue
       nudges, head = 0, ""
       for call, args in zip(reply.calls.values(), arguments):
