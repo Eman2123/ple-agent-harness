@@ -48,6 +48,10 @@ MAX_EFFORT_MODELS = ("claude", "glm", "gpt-6", "deepseek-v4")
 EFFORT = os.environ.get("REASONING_EFFORT") or (
     "max" if any(m in MODEL.lower() for m in MAX_EFFORT_MODELS) else "high"
 )
+# c05: when the gate finds no created or changed files, send the agent back
+# once instead of accepting the answer. 0 = off (baseline).
+C05_EMPTYGATE = int(os.environ.get("C05_EMPTYGATE", "0"))
+
 # c03 empty-turn recovery: a turn with no text and no tool call that hit the
 # output limit (all tokens went to hidden reasoning) gets a different nudge and
 # a lower reasoning effort. C03_EMPTY_MAX is how many such turns in a row are
@@ -1001,7 +1005,17 @@ class Agent:
       return False
     out = (res.get("output") or "").strip()
     await self.session.log(f"c01 gate exit {res.get('exit_code')}: {out[:300]}")
-    if res.get("exit_code") != 1:
+    if (
+        C05_EMPTYGATE
+        and res.get("exit_code") == 0
+        and out.startswith("OK: 0 file(s)")
+    ):
+      out = (
+          "You have not created or changed any file yet. If the task asks for"
+          " deliverable files, create them now with write_file (in parts if"
+          " they are long). If it asks only for an answer, answer it."
+      )
+    elif res.get("exit_code") != 1:
       return False
     self.gate_tries += 1
     self.messages.append({
