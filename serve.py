@@ -155,6 +155,14 @@ C01_GATE_MAX = int(os.environ.get("C01_GATE_MAX", "3"))
 C01_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c01_validate.py")
 C01_MARKER = "/tmp/.c01_marker"
 
+# c02 stopping rule: if the agent answers after using less than C02_MINWORK of
+# its total time (a fraction, for example 0.5), it is asked once to list every
+# requirement and check each one with code before it finishes. 0 turns it off
+# (the baseline).
+C02_MINWORK = float(os.environ.get("C02_MINWORK", "0"))
+C02_MAX = int(os.environ.get("C02_MAX", "1"))
+C02_RESERVE_SEC = 600
+
 MCP_DIRECT = """
 
 The task also offers its own tools (the functions named <server>__<tool>)."""
@@ -829,6 +837,8 @@ class Agent:
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.finish_margin = FINISH_MARGIN_SEC
     self.gate_tries = 0
+    self.c02_tries = 0
+    self.total_sec = None
 
   async def run(self) -> str:
     """Runs the agent tool-calling loop until the task is complete.
@@ -857,6 +867,7 @@ class Agent:
         {"role": "user", "content": self.session.instruction},
     ]
     await self.mark_start()
+    self.total_sec = self.session.time_left()
     # head: the text of an answer cut off at the output limit
     nudges, head = 0, ""
     while True:
@@ -897,6 +908,9 @@ class Agent:
           continue
         if visible(reply.text) or nudges >= 2:
           if await self.gate():
+            nudges, head = 0, ""
+            continue
+          if self.recheck():
             nudges, head = 0, ""
             continue
           return text or self.session.final_message
@@ -979,6 +993,44 @@ class Agent:
             " it yourself (for example by parsing it with python3) before you"
             " answer again. Ignore scratch files that you do not deliver. Do"
             " not say that a file is valid unless a check you ran passed."
+        ),
+    })
+    return True
+
+  def recheck(self) -> bool:
+    """Asks the agent once to verify every requirement when it stops early.
+
+    Returns:
+      True if a message was added and the loop should continue; False if the
+      answer can be accepted.
+    """
+    if C02_MINWORK <= 0 or self.c02_tries >= C02_MAX:
+      return False
+    left = self.session.time_left()
+    total = self.total_sec
+    if left is None or not total:
+      return False
+    used = (total - left) / total
+    if used >= C02_MINWORK or left < C02_RESERVE_SEC:
+      return False
+    self.c02_tries += 1
+    self.messages.append({
+        "role": "user",
+        "content": (
+            f"You answered after using about {int(used * 100)}% of your time"
+            f" ({int(left // 60)} minutes are left). Before you finish:\n"
+            "1. Write down every requirement of the task as a numbered list:"
+            " limits, clauses, units, counts, and the exact name and format of"
+            " each deliverable.\n"
+            "2. For each requirement, run a check with code (python3) on your"
+            " actual deliverable files and print the result. If the task says"
+            " a verifier checks something that you cannot run, write your own"
+            " small check for it.\n"
+            "3. Fix every failure, then run the checks again.\n"
+            "4. In your final answer, give for each requirement the check you"
+            " ran and its result. Write 'not checked' for any requirement you"
+            " did not check. Do not say that something is verified unless a"
+            " check you ran passed."
         ),
     })
     return True
