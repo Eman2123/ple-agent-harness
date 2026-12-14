@@ -13,8 +13,7 @@
 # limitations under the License.
 
 name: eman-ple-harness
-model_api: openai-compatible/openai/gpt-oss-120b
-model_base_url: https://api.aimlapi.com/v1
+model_api: google-cloud/gpt-oss-120b
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
