@@ -40,7 +40,7 @@ from typing import Any
 import openai
 import taskbridge
 
-MODEL = os.environ.get("MODEL_NAME", "")
+MODEL = os.environ.get("MODEL_NAME") or os.environ.get("OPENAI_MODEL", "")
 # The model's highest reasoning level: max for Claude, GLM, GPT-6 and
 # DeepSeek-V4, high for the others (Gemini refuses max). REASONING_EFFORT
 # overrides it.
@@ -133,8 +133,8 @@ DELTA_FIELDS = {
 }
 
 client = openai.AsyncOpenAI(
-    base_url=os.environ.get("MODEL_BASE_URL"),
-    api_key=os.environ.get("MODEL_API_KEY") or "none",
+    base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
+    api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY") or "none",
     max_retries=0,
     timeout=900,
 )
